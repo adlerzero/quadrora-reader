@@ -33,7 +33,8 @@ async function token() {
   try {
     return (await auth.acquireTokenSilent({ scopes: SCOPES, account })).accessToken;
   } catch (e) {
-    if (e instanceof msal.InteractionRequiredAuthError) {
+    const ask = ['consent_required', 'interaction_required', 'login_required', 'monitor_window_timeout', 'no_account_error'];
+    if (e instanceof msal.InteractionRequiredAuthError || ask.includes(e.errorCode)) {
       await auth.acquireTokenRedirect({ scopes: SCOPES, account });
       return new Promise(() => {});                    // a página vai sair para a Microsoft
     }
