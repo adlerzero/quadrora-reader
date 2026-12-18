@@ -6,6 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: https:; connect-src 'self' https:; frame-src 'self' https://login.microsoftonline.com https://login.live.com; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#111113">
+<link rel="manifest" href="./app.webmanifest">
 <title>Quadrora · Leitor web</title>
 <link rel="icon" href="quadrora.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -70,24 +71,39 @@
   progress{display:block;width:240px;margin-top:8px;accent-color:var(--accent)}
   @media (max-width:600px){.rtop .title{display:none}.modes button{padding:6px 9px}.top{padding:10px 14px;gap:10px}.wrap{padding:16px}.who{display:none}.grid{grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:14px}}
   @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.actions,.toggle{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .actions{justify-content:space-between;margin:14px 0}
+  .help,.toggle,.download{font-size:13px;color:var(--muted)}
+  .toggle input{accent-color:var(--accent);width:18px;height:18px}
+  label.send{background:var(--accent);color:#161323;border-radius:14px;padding:12px 18px}
+  .download{width:100%;font-size:12px;justify-content:center;padding:7px 3px;margin-top:8px;color:var(--accent)}
+  .cover{border-radius:14px}
+  #sync{position:sticky;bottom:0;background:var(--bg);padding:12px 0 calc(12px + env(safe-area-inset-bottom));color:var(--accent)}
+  #sync:empty{display:none}
+  @media(max-width:600px){.top{flex-wrap:wrap}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px 14px}.grid>div{min-width:0}.top button,.top label.button{font-size:13px;padding:8px}.rtop{padding-top:calc(10px + env(safe-area-inset-top))}.rbottom{padding-bottom:calc(10px + env(safe-area-inset-bottom))}.rbottom input{min-width:30px}}
 </style>
 </head>
 <body>
 <header class="top">
   <div class="brand"><img src="quadrora.svg" alt="">Quadrora</div>
   <span id="who" class="who"></span>
-  <label class="button" id="localLabel">Abrir do computador<input id="local" type="file" accept=".cbz,.cbr,.cb7,.cbt,.zip,.rar,.7z,.tar,.pdf"></label>
+  <label class="button" id="localLabel">Abrir arquivo<input id="local" type="file" accept=".cbz,.cbr,.cb7,.cbt,.zip,.rar,.7z,.tar,.pdf"></label>
   <button id="signout" hidden>Sair</button>
 </header>
 
 <main class="wrap">
   <section id="welcome" class="welcome" hidden>
     <h1>Suas HQs do OneDrive, em qualquer navegador</h1>
-    <p>Entre com a sua conta da Microsoft e o Quadrora mostra os quadrinhos da pasta <b>Quadrora</b> do seu OneDrive. Só leitura: nada é alterado nem enviado para outro lugar.</p>
+    <p>Entre com a sua conta da Microsoft e o Quadrora mostra os quadrinhos da pasta <b>Quadrora</b> do seu OneDrive. O Quadrora usa a permissão de leitura e gravação do OneDrive para enviar HQs e salvar seu progresso em Quadrora. A leitura local é gratuita e não exige conta.</p>
     <div class="row"><button id="signin" class="primary">Entrar com a Microsoft</button></div>
   </section>
   <section id="library" hidden>
-    <nav id="crumbs" class="crumbs" aria-label="Pastas"></nav>
+    <div class="actions"><label class="button send" for="upload">＋ Enviar HQ</label><input id="upload" type="file" hidden multiple>
+    <label class="toggle"><input id="auto" type="checkbox"> Baixar para ler offline</label></div>
+    <p class="help">CBR, CBZ, CB7 e PDF · Use Wi-Fi e mantenha a estante aberta durante os downloads.</p>
+    <button id="renew" hidden>Autorizar OneDrive</button>
+    <nav id="crumbs"  class="crumbs" aria-label="Pastas"></nav>
+    <p class="status" id="sync" role="status"></p>
     <div id="grid" class="grid"></div>
   </section>
   <p id="status" class="status" role="status" aria-live="polite"></p>

@@ -1,12 +1,13 @@
+import {Cloud,identity} from './cloud.js';
 import { panelsOf } from './panels.js';
 import { openScan } from './pdfscan.js';
-// Quadrora · leitor web: lê HQs da pasta Quadrora do OneDrive (somente leitura) ou do computador.
+// Quadrora · leitor web: lê HQs da pasta Quadrora do OneDrive ou do computador.
 const CONFIG = {
   clientId: '4b09a7c6-ea18-461a-9ef4-ae4d8cf49654',      // ID público do app no Microsoft Entra
   authority: 'https://login.microsoftonline.com/common',
   redirectUri: 'https://adlerzero.github.io/quadrora-reader/',
 };
-const SCOPES = ['Files.Read'];
+const SCOPES = ['Files.ReadWrite'];
 const ROOT = 'Quadrora';
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const BOOKS = /\.(cbz|zip|cbr|rar|cb7|7z|cbt|tar|pdf)$/i;
@@ -18,6 +19,8 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch { /* sem espaço: segue sem guardar */ } },
 };
 
+let cloud, remoteKey='',syncBusy=false,cacheBusy=false,revision=0;
+const banner=t=>$('sync').textContent=t;
 let auth = null;          // MSAL
 let path = [];            // pastas abertas: [{id, name}]
 
@@ -32,20 +35,22 @@ const mb = bytes => bytes > 0 ? (bytes / 1048576).toLocaleString('pt-BR', { maxi
 
 async function token() {
   const account = auth.getActiveAccount();
+  if(!account){$('renew').hidden=false;throw Error('Entre de novo para sincronizar.');}
   try {
     return (await auth.acquireTokenSilent({ scopes: SCOPES, account })).accessToken;
   } catch (e) {
     const ask = ['consent_required', 'interaction_required', 'login_required', 'monitor_window_timeout', 'no_account_error'];
     if (e instanceof msal.InteractionRequiredAuthError || ask.includes(e.errorCode)) {
-      await auth.acquireTokenRedirect({ scopes: SCOPES, account });
-      return new Promise(() => {});                    // a página vai sair para a Microsoft
+      $('renew').hidden=false;
+      throw Error('Toque em Autorizar OneDrive para continuar a sincronização.');                    // a página vai sair para a Microsoft
     }
     throw e;
   }
 }
 
-async function graph(url) {
-  const r = await fetch(url.startsWith('http') ? url : GRAPH + url, { headers: { Authorization: 'Bearer ' + await token() } });
+async function graph(url,opts={}) {
+  if(url.startsWith('http')&&!url.startsWith(GRAPH+'/'))throw Error('Endereço inesperado.');
+  const r = await fetch(url.startsWith('http') ? url : GRAPH + url, { ...opts,redirect:'error',headers: { Authorization: 'Bearer ' + await token(), ...(opts.body?{'Content-Type':'application/json'}:{}) } });
   if (!r.ok) { const e = new Error('OneDrive respondeu ' + r.status); e.status = r.status; throw e; }
   return r.json();
 }
@@ -55,6 +60,9 @@ function signedIn(account) {
   $('signout').hidden = false;
   $('welcome').hidden = true;
   $('library').hidden = false;
+  store.set('quadrora:last',account.homeAccountId);
+  cloud=new Cloud(account.homeAccountId,graph,banner);
+  $('auto').checked=cloud.get('auto')!==false;
   browse([]);
 }
 
@@ -74,20 +82,30 @@ async function start() {
     if (result?.account) auth.setActiveAccount(result.account);
     const account = auth.getActiveAccount() || auth.getAllAccounts()[0];
     if (account) { auth.setActiveAccount(account); signedIn(account); }
+    else if(!navigator.onLine&&store.get('quadrora:last'))signedIn({homeAccountId:store.get('quadrora:last'),name:'Offline'});
     else $('welcome').hidden = false;
   } catch (e) {
+    if(!navigator.onLine&&store.get('quadrora:last')){signedIn({homeAccountId:store.get('quadrora:last'),name:'Offline'});return;}
     $('welcome').hidden = false;
     status('O login falhou: ' + (e.errorMessage || e.message), true);
   }
 }
 
 $('signin').onclick = () => { status('Abrindo a página da Microsoft…'); auth.loginRedirect({ scopes: ['openid', 'profile', ...SCOPES] }); };
-$('signout').onclick = () => auth.logoutRedirect({ account: auth.getActiveAccount(), postLogoutRedirectUri: CONFIG.redirectUri });
+$('renew').onclick=()=>!auth?.getActiveAccount()?$('signin').click():auth.acquireTokenRedirect({scopes:SCOPES,account:auth.getActiveAccount()});
+$('signout').onclick=()=>{
+ if(!confirm('Sair da conta? As cópias offline ficam neste dispositivo.'))return;
+ cloud.stopped=true;
+ localStorage.removeItem('quadrora:last');
+ if(!auth?.getActiveAccount()){location.reload();return;}
+ auth.logoutRedirect({account:auth.getActiveAccount(),postLogoutRedirectUri:CONFIG.redirectUri});
+};
 
 /* ---------- Estante ---------- */
 
-async function browse(next) {
-  path = next;
+async function browse(next,quiet=false) {
+  const seq=++revision;
+  path=next;
   const crumbs = $('crumbs');
   crumbs.replaceChildren();
   [{ name: ROOT }, ...path].forEach((p, i) => {
@@ -97,26 +115,56 @@ async function browse(next) {
     b.onclick = () => browse(path.slice(0, i));
     crumbs.append(b);
   });
-  $('grid').replaceChildren();
-  status('Carregando a pasta…');
-  let url = (path.length ? `/me/drive/items/${path.at(-1).id}/children` : `/me/drive/root:/${ROOT}:/children`) + '?$top=200&$expand=thumbnails';
-  const items = [];
+  if(!quiet)status('Carregando a pasta…');
+  const id=next.at(-1)?.id||'';
+  let items=await cloud.op('list:'+id)||[];
+  let online=false;
   try {
-    while (url) { const d = await graph(url); items.push(...d.value); url = d['@odata.nextLink']; }
-  } catch (e) {
-    if (e.status === 404 && !path.length) status('Não encontrei a pasta “Quadrora” no seu OneDrive. Crie essa pasta na raiz do OneDrive e coloque nela as suas HQs (CBZ, CBR, CB7 ou PDF).', true);
-    else status('Não foi possível abrir a pasta: ' + e.message, true);
-    return;
-  }
+    if(navigator.onLine){
+      if(!quiet&&items.length)await draw(items,seq);
+      items=await cloud.list(id);
+      online=true;
+      await cloud.pull(id?await cloud.list(''):items);
+    }
+  }catch(e){banner(e.message||'Offline');}
+  if(seq!==revision||state.open)return;
+  await draw(items,seq);
+  if(online){
+    if(!cacheBusy&&!cloud.uploading)banner('OneDrive conectado');
+    if(!cloud.uploading&&(cloud.get('jobs')||[]).length)sendBooks();
+    cacheAll(items);
+  }else if(!navigator.onLine)banner('Offline · as alterações serão sincronizadas ao reconectar.');
+}
+async function draw(items,seq){
+  const content=document.createDocumentFragment();
   const folders = items.filter(i => i.folder).sort((a, b) => collator.compare(a.name, b.name));
   const books = items.filter(i => i.file && BOOKS.test(i.name)).sort((a, b) => collator.compare(a.name, b.name));
-  for (const f of folders) $('grid').append(card(f.name, `${f.folder.childCount} itens`, null, null, () => browse([...path, { id: f.id, name: f.name }]), true));
+  for (const f of folders) content.append(card(f.name, `${f.folder.childCount} itens`, null, null, () => browse([...path, { id: f.id, name: f.name }]), true));
   for (const b of books) {
-    const key = 'od:' + b.id;
-    const done = store.get('qp:' + key);
-    const thumb = store.get('qc:' + key) || b.thumbnails?.[0]?.medium?.url;
-    $('grid').append(card(title(b.name), done ? `pág. ${done.at + 1} de ${done.count}` : mb(b.size), thumb, done, () => openRemote(b)));
+    const key='od:'+b.id;
+    b.token=await identity([...path.map(p=>p.name),b.name].join('/'));
+    const local=store.get('qp:'+key);
+    const synced=cloud.progress[b.token];
+    const done=synced?{at:synced.page,count:local?.count}:local;
+    const saved=await cloud.saved(b);
+    const thumb=store.get('qc:'+key)||b.thumb;
+    const meta=done?'Pág. '+(done.at+1):mb(b.size);
+    const tile=card(title(b.name),(saved?'✓ Offline · ':'')+meta,thumb,done?.count?done:null,()=>openRemote(b));
+    const box=document.createElement('div');
+    const act=document.createElement('button');
+    act.className='download';
+    act.textContent=saved?'Remover cópia local':'Baixar agora';
+    act.onclick=async()=>{
+      try{
+        if(saved){cloud.set('skip:'+b.id,true);await cloud.remove(b);}
+        else{cloud.set('skip:'+b.id,false);cloud.paused=false;await cloud.cache(b);}
+        await draw(items,seq);
+      }catch(e){banner(e.message);}
+    };
+    box.append(tile,act);content.append(box);
   }
+  if(seq!==revision||state.open)return;
+  $('grid').replaceChildren(content);
   status(folders.length + books.length ? '' : 'Esta pasta está vazia. Coloque HQs nela pelo OneDrive.');
 }
 
@@ -146,9 +194,13 @@ async function downloadUrl(item) {
 }
 
 async function openRemote(item) {
+  remoteKey=item.token;
   showReader(title(item.name));
   const key = 'od:' + item.id;
   try {
+    const copy=await cloud.local(item);
+    if(copy){await read(()=>book(copy),key);return;}
+    if(!navigator.onLine)throw Error('Baixe a edição antes de ler offline.');
     if (/\.pdf$/i.test(item.name)) {
       // PDF de scan: baixa só o índice e o JPEG de cada página lida, mesmo em arquivos de 300 MB.
       loading('Abrindo…');
@@ -276,7 +328,8 @@ async function read(make, key) {
   Object.assign(state, { book: b, key, pages: new Map(), found: new Map(), coverSaved: !!store.get('qc:' + key) });
   $('slider').max = b.count - 1;
   const saved = store.get('qp:' + key);
-  await go(saved && saved.count === b.count ? saved.at : 0);
+  const remote=remoteKey?cloud?.progress[remoteKey]:null;
+  await go(remote?remote.page:(saved&&saved.count===b.count?saved.at:0),remote?.panel??saved?.panel??0,false);
   loading(null);
   setTimeout(() => state.open && $('reader').classList.add('calm'), 1800);
 }
@@ -335,7 +388,7 @@ function label() {
 }
 
 // `at`: 0 = primeiro quadro, 'last' = último quadro (voltando da página seguinte).
-async function go(i, at = 0) {
+async function go(i, at = 0, persist=true) {
   const b = state.book;
   if (!b) return;
   i = Math.max(0, Math.min(b.count - 1, i));
@@ -355,13 +408,15 @@ async function go(i, at = 0) {
   loading(null);
   layout(false);
   $('stage').scrollTop = 0;
-  store.set('qp:' + state.key, { at: i, count: b.count });
+
   if (!state.coverSaved && i === 0) saveCover(url);
   for (const [k, p] of state.pages) if (k < i - 2 || k > i + 3) {
     state.pages.delete(k); state.found.delete(k);
     p.then(u => URL.revokeObjectURL(u), () => {});
   }
   if (state.mode === 'panel') await enterPanels(i, at);
+  if(state.at!==i||state.book!==b)return;
+  remember(persist);
   if (i + 1 < b.count) state.mode === 'panel' ? panelsFor(i + 1) : page(i + 1);
   if (i + 2 < b.count) page(i + 2);
 }
@@ -370,7 +425,7 @@ async function enterPanels(i, at) {
   const boxes = await panelsFor(i);
   if (state.at !== i || state.mode !== 'panel' || !boxes.length) return;
   state.boxes = boxes;
-  state.panel = at === 'last' ? boxes.length - 1 : 0;
+  state.panel = at === 'last' ? boxes.length - 1 : Math.min(at,boxes.length-1);
   state.box = boxes[state.panel];
   layout(true);
   label();
@@ -386,7 +441,7 @@ function step(d) {
   }
   if (state.panel >= 0) {
     const j = state.panel + d;
-    if (j >= 0 && j < state.boxes.length) { state.panel = j; state.box = state.boxes[j]; layout(true); label(); return; }
+    if (j >= 0 && j < state.boxes.length) { state.panel = j; state.box = state.boxes[j]; layout(true); label(); remember(true); return; }
   }
   if (state.at + d < 0 || state.at + d >= b.count) return;
   go(state.at + d, d < 0 ? 'last' : 0);
@@ -417,6 +472,7 @@ function saveCover(url) {
 }
 
 function closeReader() {
+  remoteKey='';
   state.open = false;
   state.book?.close();
   for (const p of state.pages.values()) p.then(u => URL.revokeObjectURL(u), () => {});
@@ -426,7 +482,7 @@ function closeReader() {
   $('page').removeAttribute('style');
   document.body.style.overflow = '';
   loading(null);
-  if (auth?.getActiveAccount() && !$('library').hidden) browse(path);   // atualiza o progresso nos cartões
+  if (cloud && !$('library').hidden) browse(path);   // atualiza o progresso nos cartões
 }
 
 $('prev').onclick = () => step(-1);
@@ -466,4 +522,57 @@ addEventListener('keydown', e => {
   else if (k === 'l' || k === 'f') setMode('width');
 });
 
+function remember(write){
+  const panel=Math.max(0,state.panel);
+  store.set('qp:'+state.key,{at:state.at,panel,count:state.book.count});
+  if(write&&remoteKey)cloud.record(remoteKey,state.at,panel);
+}
+async function cacheAll(items){
+ if(cacheBusy||!$('auto').checked||document.hidden)return;
+ cacheBusy=true;
+ try{
+  cloud.paused=false;
+  for(const item of items.filter(i=>i.file&&BOOKS.test(i.name))){
+   if(state.open||cloud.paused||document.hidden||cloud.stopped)break;
+   if(cloud.get('skip:'+item.id)||await cloud.saved(item))continue;
+   await cloud.cache(item);
+   if(!state.open&&!cloud.paused&&!document.hidden){
+    banner('Disponível offline · '+item.name);
+    if(items[0]?.id===(await cloud.op('list:'+(path.at(-1)?.id||'')))?.[0]?.id)await draw(items,revision);
+   }
+  }
+ }catch(e){
+   if(e.name==='QuotaExceededError'){$('auto').checked=false;cloud.set('auto',false);banner('Espaço insuficiente. Remova uma cópia local.');}
+   else banner('Download pausado · '+e.message);
+ }finally{cacheBusy=false;}
+}
+$('auto').onchange=()=>{cloud.set('auto',$('auto').checked);cloud.paused=!$('auto').checked;if(!cloud.paused)browse(path,true);};
+async function sendBooks(){
+ try{await cloud.upload();if(!state.open&&!cloud.uploading&&!(cloud.get('jobs')||[]).length)browse([],true);}
+ catch(e){banner('Na fila · '+e.message);}
+}
+$('upload').onchange=async e=>{
+ const files=Array.from(e.target.files);e.target.value='';
+ try{for(const file of files)await cloud.enqueue(file);banner('Envio na fila');await sendBooks();}
+ catch(e){banner(e.message);}
+};
+async function sync(){
+ if(syncBusy||!cloud||cloud.stopped||document.hidden||!navigator.onLine)return;
+ syncBusy=true;
+ try{
+  if(!state.open)await browse(path,true);
+  else if(remoteKey){
+   const before=cloud.progress[remoteKey]?.time||0;
+   const original=remoteKey;
+   await cloud.pull(await cloud.list(''));
+   const after=cloud.progress[original];
+   if(remoteKey===original&&after?.time>before&&state.book&&after.page<state.book.count)
+    await go(after.page,after.panel,false);
+  }
+ }catch(e){banner(e.message);}finally{syncBusy=false;}
+}
+window.addEventListener('online',()=>{if(!auth&&cloud){banner('Conexão restabelecida. Reabra o leitor para entrar na Microsoft.');return;}sync();});
+document.addEventListener('visibilitychange',()=>document.hidden?cloud?.flush().catch(()=>{}):sync());
+setInterval(sync,30000);
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>banner('Falha ao preparar o modo offline.'));
 start();
