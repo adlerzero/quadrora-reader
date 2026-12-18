@@ -4,7 +4,7 @@ Lê as HQs da pasta **Quadrora** do OneDrive direto no navegador, sem o PC ligad
 
 Endereço: https://adlerzero.github.io/quadrora-reader/
 
-- Formatos: CBZ, CBR (RAR4 e RAR5), CB7, CBT e PDF. PDFs do OneDrive abrem na hora: só as páginas lidas são baixadas.
+- Formatos: CBZ, CBR (RAR4 e RAR5), CB7, CBT e PDF. PDFs de scan (uma imagem JPEG por página) abrem na hora: o leitor baixa só o índice do arquivo e o JPEG de cada página lida (`pdfscan.js`). Outros PDFs usam o pdf.js com o arquivo inteiro.
 - Modos: Painel (quadro a quadro, P), Página (I) e Largura (L). A detecção de quadros (`panels.js`) é a mesma do app de Windows, com o fundo medido na borda da página, o que também funciona em sarjetas pretas.
 - Login com a conta da Microsoft (MSAL.js). Permissão pedida: `Files.Read`, só leitura.
 - Tudo roda no navegador. O progresso e as capas ficam guardados só no navegador de quem lê.

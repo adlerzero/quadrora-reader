@@ -1,4 +1,5 @@
 import { panelsOf } from './panels.js';
+import { openScan } from './pdfscan.js';
 // Quadrora · leitor web: lê HQs da pasta Quadrora do OneDrive (somente leitura) ou do computador.
 const CONFIG = {
   clientId: '4b09a7c6-ea18-461a-9ef4-ae4d8cf49654',      // ID público do app no Microsoft Entra
@@ -149,19 +150,20 @@ async function openRemote(item) {
   const key = 'od:' + item.id;
   try {
     if (/\.pdf$/i.test(item.name)) {
-      // PDF: baixa só os trechos das páginas que estão sendo lidas, mesmo em arquivos de 300 MB.
+      // PDF de scan: baixa só o índice e o JPEG de cada página lida, mesmo em arquivos de 300 MB.
       loading('Abrindo…');
       let url = await downloadUrl(item);
       const range = async (begin, end) => {
         for (let retry = 0; ; retry++) {
           const r = await fetch(url, { headers: { Range: `bytes=${begin}-${end - 1}` } });
-          if (r.status === 206 || r.status === 200) return new Uint8Array(await r.arrayBuffer());
+          if (r.status === 206) return new Uint8Array(await r.arrayBuffer());
           if (retry || ![401, 403, 404, 410].includes(r.status)) throw new Error('o OneDrive respondeu ' + r.status);
           url = await downloadUrl(item);                       // o link de download expira
         }
       };
-      await read(() => pdfBook({ size: item.size, range }), key);
-      return;
+      const scan = await openScan(range, item.size).catch(() => null);
+      if (scan) { await read(async () => scan, key); return; }
+      // Outros PDFs: o pdf.js precisa do arquivo inteiro.
     }
     loading('Baixando do OneDrive…', 0);
     const r = await fetch(await downloadUrl(item));
@@ -193,19 +195,10 @@ $('local').onchange = async () => {
 let queue = Promise.resolve();
 const serial = job => (queue = queue.then(job, job));    // uma extração ou renderização por vez
 
-async function pdfBook(source) {
+async function pdfBook(source) {            // PDFs que não são scans simples: pdf.js com o arquivo todo
   const pdfjs = await import('./vendor/pdfjs/pdf.min.mjs');
   pdfjs.GlobalWorkerOptions.workerSrc = new URL('vendor/pdfjs/pdf.worker.min.mjs', location.href).href;
-  const params = { isEvalSupported: false };
-  if (source.data) params.data = source.data;
-  else {
-    const first = await source.range(0, Math.min(source.size, 1 << 20));
-    const transport = new pdfjs.PDFDataRangeTransport(source.size, first);
-    transport.requestDataRange = (begin, end) => source.range(begin, end)
-      .then(data => transport.onDataRange(begin, data), e => status('Falha ao baixar parte do PDF: ' + e.message, true));
-    Object.assign(params, { range: transport, length: source.size, rangeChunkSize: 1 << 20, disableAutoFetch: true, disableStream: true });
-  }
-  const doc = await pdfjs.getDocument(params).promise;
+  const doc = await pdfjs.getDocument({ data: source.data, isEvalSupported: false }).promise;
   return {
     count: doc.numPages,
     page: i => serial(async () => {
@@ -225,7 +218,10 @@ async function pdfBook(source) {
 }
 
 async function book(file) {
-  if (/\.pdf$/i.test(file.name)) return pdfBook({ data: new Uint8Array(await file.arrayBuffer()) });
+  if (/\.pdf$/i.test(file.name)) {
+    const scan = await openScan(async (b, e) => new Uint8Array(await file.slice(b, e).arrayBuffer()), file.size).catch(() => null);
+    return scan || pdfBook({ data: new Uint8Array(await file.arrayBuffer()) });
+  }
   const { Archive } = await import('./vendor/libarchive/libarchive.js');
   Archive.init({ workerUrl: new URL('vendor/libarchive/worker-bundle.js', location.href).href });
   const archive = await Archive.open(file);
