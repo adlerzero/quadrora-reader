@@ -393,12 +393,13 @@ async function go(i, at = 0, persist=true) {
   if (!b) return;
   i = Math.max(0, Math.min(b.count - 1, i));
   state.at = i;
+  loadingPage=true;clearTimeout(playTimer);
   $('slider').value = i;
   Object.assign(state, { boxes: [], panel: -1, box: null });
   label();
   const slow = setTimeout(() => state.at === i && loading('Carregando página…'), 250);
   let url;
-  try { url = await page(i); } catch (e) { clearTimeout(slow); state.pages.delete(i); loading(null); status('Página com erro: ' + e.message, true); return; }
+  try { url = await page(i); } catch (e) { autoplay(false);loadingPage=false;clearTimeout(slow); state.pages.delete(i); loading(null); status('Página com erro: ' + e.message, true); return; }
   if (state.at !== i || state.book !== b) { clearTimeout(slow); return; }
   const img = $('page');
   img.src = url;
@@ -433,7 +434,7 @@ async function enterPanels(i, at) {
 
 function step(d) {
   const b = state.book;
-  if (!b) return;
+  if (!b||loadingPage) return;
   const s = $('stage');
   if (state.mode === 'width') {
     if (d > 0 && s.scrollTop + s.clientHeight < s.scrollHeight - 4) { s.scrollBy({ top: s.clientHeight * .85, behavior: 'smooth' }); return; }
@@ -448,6 +449,7 @@ function step(d) {
 }
 
 function setMode(mode, apply = true) {
+  if(mode!=='panel'&&playing)autoplay(false);
   state.mode = mode;
   store.set('q:mode', mode);
   $('stage').classList.toggle('width', mode === 'width');
@@ -472,6 +474,7 @@ function saveCover(url) {
 }
 
 function closeReader() {
+  autoplay(false);loadingPage=false;
   remoteKey='';
   state.open = false;
   state.book?.close();
@@ -522,7 +525,34 @@ addEventListener('keydown', e => {
   else if (k === 'l' || k === 'f') setMode('width');
 });
 
+let playTimer,playing=false,loadingPage=false;
+function autoplay(on){
+ playing=on;
+ $('play').setAttribute('aria-pressed',String(on));
+ $('play').textContent=on?'Pausar':'Auto';
+ clearTimeout(playTimer);
+ if(on)schedulePlay();
+}
+function schedulePlay(){
+ clearTimeout(playTimer);
+ if(!playing||!state.book||document.hidden)return;
+ const delay=state.panel<0?11500:6800;
+ playTimer=setTimeout(()=>{
+  if(!state.book||!playing)return;
+  if(loadingPage){schedulePlay();return;}
+  if(state.at+1===state.book.count&&state.panel+1>=state.boxes.length){autoplay(false);$('reader').classList.remove('calm');return;}
+  step(1);
+ },delay);
+}
+$('play').onclick=()=>{
+ if(!state.book)return;
+ if(!playing&&state.mode!=='panel')setMode('panel');
+ autoplay(!playing);
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)autoplay(false);});
 function remember(write){
+  loadingPage=false;
+  schedulePlay();
   const panel=Math.max(0,state.panel);
   store.set('qp:'+state.key,{at:state.at,panel,count:state.book.count});
   if(write&&remoteKey)cloud.record(remoteKey,state.at,panel);

@@ -1,3 +1,4 @@
+import {ruled} from './rules.js';
 // Detecção de quadros do Quadrora, portada de vision.gutters e framing.plan (app de Windows).
 // Diferença: o fundo é medido na borda da página, então sarjetas pretas ou coloridas também
 // funcionam (o app de Windows supõe papel branco).
@@ -27,7 +28,7 @@ export function background(gray, W, H) {
 export function detect(gray, W, H, { rtl = false, threshold = .72, raw = false } = {}) {
   if (W > H * 1.15 || H > 2400) return [];              // página dupla ou tira longa: inteira
   const bg = background(gray, W, H);
-  if (bg === null) return [];
+  if (bg === null) return ruled(gray,W,H,rtl);
   const ink = new Uint8Array(W * H);
   for (let i = 0; i < ink.length; i++) ink[i] = Math.abs(gray[i] - bg) > 38 ? 1 : 0;   // 255 - 217 no app
   const out = [];
@@ -106,7 +107,7 @@ export function detect(gray, W, H, { rtl = false, threshold = .72, raw = false }
   // Sarjeta inclinada: o polígono vence, a não ser que junte quadros que o corte reto separou.
   if (shapes.some(p => p.slanted) && (!valid || shapes.length >= out.length)) return shapes;
   if (valid) return out.map(p => trim(gray, W, H, p, bg, tol));
-  return shapes;                                         // cortes retos falharam (ex.: quadro em L)
+  return shapes.length ? shapes : ruled(gray,W,H,rtl);
 }
 
 // Quadros de qualquer formato convexo: a sarjeta é o fundo ligado à borda da página; cada
@@ -333,7 +334,8 @@ export async function panelsOf(url, options) {
   await img.decode();
   const W = 840, H = Math.round(840 * img.naturalHeight / img.naturalWidth);
   if (H > 2400) return [];
-  const c = new OffscreenCanvas(W, H), g = c.getContext('2d', { willReadFrequently: true });
+  const c = typeof OffscreenCanvas==='function'?new OffscreenCanvas(W,H):Object.assign(document.createElement('canvas'),{width:W,height:H});
+  const g=c.getContext('2d',{willReadFrequently:true});
   g.imageSmoothingQuality = 'high';
   g.drawImage(img, 0, 0, W, H);
   const rgba = g.getImageData(0, 0, W, H).data, gray = new Uint8Array(W * H);

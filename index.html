@@ -81,6 +81,8 @@
   #sync{position:sticky;bottom:0;background:var(--bg);padding:12px 0 calc(12px + env(safe-area-inset-bottom));color:var(--accent)}
   #sync:empty{display:none}
   @media(max-width:600px){.top{flex-wrap:wrap}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px 14px}.grid>div{min-width:0}.top button,.top label.button{font-size:13px;padding:8px}.rtop{padding-top:calc(10px + env(safe-area-inset-top))}.rbottom{padding-bottom:calc(10px + env(safe-area-inset-bottom))}.rbottom input{min-width:30px}}
+#play[aria-pressed=true]{color:#111113;background:var(--accent)}
+@media(max-width:540px){.rbottom{gap:6px;padding-inline:7px}.rbottom button{padding:8px 10px}.count{font-size:12px;max-width:36%;min-width:0}.rbottom input{width:0;min-width:24px}.rtop{gap:6px;padding-inline:8px}.rtop button{padding-inline:8px}}
 </style>
 </head>
 <body>
@@ -120,7 +122,8 @@
   <div id="stage" class="stage"><img id="page" alt=""></div>
   <div id="loading" class="loading" hidden><div><span id="loadtext">Carregando…</span><progress id="loadbar" max="1" hidden></progress></div></div>
   <div class="rbottom">
-    <button id="prev" aria-label="Página anterior">‹</button>
+    <button id="play" aria-label="Leitura automática" aria-pressed="false">Auto</button>
+    <button id="prev"  aria-label="Página anterior">‹</button>
     <input id="slider" type="range" min="0" value="0" aria-label="Página">
     <button id="next" aria-label="Próxima página">›</button>
     <span id="count" class="count"></span>
