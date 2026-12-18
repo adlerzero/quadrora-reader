@@ -1,3 +1,4 @@
+import { panelsOf } from './panels.js';
 // Quadrora · leitor web: lê HQs da pasta Quadrora do OneDrive (somente leitura) ou do computador.
 const CONFIG = {
   clientId: '4b09a7c6-ea18-461a-9ef4-ae4d8cf49654',      // ID público do app no Microsoft Entra
@@ -137,15 +138,35 @@ function placeholder(name) { const p = document.createElement('span'); p.classNa
 
 /* ---------- Abrir arquivos ---------- */
 
+async function downloadUrl(item) {
+  const meta = await graph(`/me/drive/items/${item.id}`);
+  if (!meta['@microsoft.graph.downloadUrl']) throw new Error('o OneDrive não liberou o download');
+  return meta['@microsoft.graph.downloadUrl'];
+}
+
 async function openRemote(item) {
-  loading('Baixando do OneDrive…', 0);
   showReader(title(item.name));
+  const key = 'od:' + item.id;
   try {
-    const meta = await graph(`/me/drive/items/${item.id}?$select=id,size,@microsoft.graph.downloadUrl`);
-    let r = meta['@microsoft.graph.downloadUrl'] ? await fetch(meta['@microsoft.graph.downloadUrl'])
-      : await fetch(`${GRAPH}/me/drive/items/${item.id}/content`, { headers: { Authorization: 'Bearer ' + await token() } });
-    if (!r.ok) throw new Error('download respondeu ' + r.status);
-    const total = meta.size || +r.headers.get('content-length') || 0;
+    if (/\.pdf$/i.test(item.name)) {
+      // PDF: baixa só os trechos das páginas que estão sendo lidas, mesmo em arquivos de 300 MB.
+      loading('Abrindo…');
+      let url = await downloadUrl(item);
+      const range = async (begin, end) => {
+        for (let retry = 0; ; retry++) {
+          const r = await fetch(url, { headers: { Range: `bytes=${begin}-${end - 1}` } });
+          if (r.status === 206 || r.status === 200) return new Uint8Array(await r.arrayBuffer());
+          if (retry || ![401, 403, 404, 410].includes(r.status)) throw new Error('o OneDrive respondeu ' + r.status);
+          url = await downloadUrl(item);                       // o link de download expira
+        }
+      };
+      await read(() => pdfBook({ size: item.size, range }), key);
+      return;
+    }
+    loading('Baixando do OneDrive…', 0);
+    const r = await fetch(await downloadUrl(item));
+    if (!r.ok) throw new Error('o download respondeu ' + r.status);
+    const total = item.size || +r.headers.get('content-length') || 0;
     const reader = r.body.getReader(), chunks = [];
     let got = 0;
     for (;;) {
@@ -155,7 +176,7 @@ async function openRemote(item) {
       loading(`Baixando do OneDrive… ${mb(got)}${total ? ' de ' + mb(total) : ''}`, total ? got / total : 0);
       if (!state.open) { reader.cancel(); return; }
     }
-    await read(new File(chunks, item.name), 'od:' + item.id);
+    await read(() => book(new File(chunks, item.name)), key);
   } catch (e) { fail(e); }
 }
 
@@ -166,33 +187,45 @@ $('local').onchange = async () => {
   if (!file) return;
   if (!BOOKS.test(file.name)) { status('Formato não suportado. Use CBZ, CBR, CB7, CBT ou PDF.', true); return; }
   showReader(title(file.name));
-  try { await read(file, 'pc:' + file.name + ':' + file.size); } catch (e) { fail(e); }
+  try { await read(() => book(file), 'pc:' + file.name + ':' + file.size); } catch (e) { fail(e); }
 };
 
 let queue = Promise.resolve();
-const serial = job => (queue = queue.then(job, job));    // uma extração por vez no worker
+const serial = job => (queue = queue.then(job, job));    // uma extração ou renderização por vez
+
+async function pdfBook(source) {
+  const pdfjs = await import('./vendor/pdfjs/pdf.min.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL('vendor/pdfjs/pdf.worker.min.mjs', location.href).href;
+  const params = { isEvalSupported: false };
+  if (source.data) params.data = source.data;
+  else {
+    const first = await source.range(0, Math.min(source.size, 1 << 20));
+    const transport = new pdfjs.PDFDataRangeTransport(source.size, first);
+    transport.requestDataRange = (begin, end) => source.range(begin, end)
+      .then(data => transport.onDataRange(begin, data), e => status('Falha ao baixar parte do PDF: ' + e.message, true));
+    Object.assign(params, { range: transport, length: source.size, rangeChunkSize: 1 << 20, disableAutoFetch: true, disableStream: true });
+  }
+  const doc = await pdfjs.getDocument(params).promise;
+  return {
+    count: doc.numPages,
+    page: i => serial(async () => {
+      const p = await doc.getPage(i + 1);
+      const base = p.getViewport({ scale: 1 });
+      // Resolução maior que a tela: no modo Painel o quadro é ampliado.
+      const want = Math.min(2600, Math.max(1600, innerWidth * devicePixelRatio * 1.5, innerHeight * devicePixelRatio * base.width / base.height));
+      const view = p.getViewport({ scale: want / base.width });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(view.width); canvas.height = Math.round(view.height);
+      await p.render({ canvasContext: canvas.getContext('2d'), viewport: view }).promise;
+      p.cleanup();
+      return URL.createObjectURL(await new Promise(res => canvas.toBlob(res, 'image/jpeg', .9)));
+    }),
+    close: () => doc.destroy(),
+  };
+}
 
 async function book(file) {
-  if (/\.pdf$/i.test(file.name)) {
-    const pdfjs = await import('./vendor/pdfjs/pdf.min.mjs');
-    pdfjs.GlobalWorkerOptions.workerSrc = new URL('vendor/pdfjs/pdf.worker.min.mjs', location.href).href;
-    const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise;
-    return {
-      count: doc.numPages,
-      page: i => serial(async () => {
-        const p = await doc.getPage(i + 1);
-        const base = p.getViewport({ scale: 1 });
-        const want = Math.min(2400, Math.max(1200, innerWidth * devicePixelRatio, innerHeight * devicePixelRatio * base.width / base.height));
-        const view = p.getViewport({ scale: want / base.width });
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(view.width); canvas.height = Math.round(view.height);
-        await p.render({ canvasContext: canvas.getContext('2d'), viewport: view }).promise;
-        p.cleanup();
-        return URL.createObjectURL(await new Promise(res => canvas.toBlob(res, 'image/jpeg', .9)));
-      }),
-      close: () => doc.destroy(),
-    };
-  }
+  if (/\.pdf$/i.test(file.name)) return pdfBook({ data: new Uint8Array(await file.arrayBuffer()) });
   const { Archive } = await import('./vendor/libarchive/libarchive.js');
   Archive.init({ workerUrl: new URL('vendor/libarchive/worker-bundle.js', location.href).href });
   const archive = await Archive.open(file);
@@ -209,16 +242,22 @@ async function book(file) {
 
 /* ---------- Leitor ---------- */
 
-const state = { open: false, book: null, key: '', at: 0, pages: new Map(), coverSaved: false };
+const state = {
+  open: false, book: null, key: '', at: 0, pages: new Map(), found: new Map(), coverSaved: false,
+  mode: store.get('q:mode') || 'panel',   // panel | page | width
+  boxes: [], panel: -1, box: null,
+};
 
 function showReader(name) {
   state.open = true;
   $('rtitle').textContent = name;
   $('page').removeAttribute('src');
+  $('page').removeAttribute('style');
   $('count').textContent = '';
   $('reader').hidden = false;
   $('reader').classList.remove('calm');
   document.body.style.overflow = 'hidden';
+  setMode(state.mode, false);
 }
 
 function loading(text, fraction) {
@@ -234,11 +273,11 @@ function fail(e) {
   status('Não foi possível abrir: ' + (e?.message || e), true);
 }
 
-async function read(file, key) {
+async function read(make, key) {
   loading('Abrindo…');
-  const b = await book(file);
+  const b = await make();
   if (!state.open) { b.close(); return; }
-  Object.assign(state, { book: b, key, pages: new Map(), coverSaved: !!store.get('qc:' + key) });
+  Object.assign(state, { book: b, key, pages: new Map(), found: new Map(), coverSaved: !!store.get('qc:' + key) });
   $('slider').max = b.count - 1;
   const saved = store.get('qp:' + key);
   await go(saved && saved.count === b.count ? saved.at : 0);
@@ -250,26 +289,105 @@ function page(i) {
   if (!state.pages.has(i)) state.pages.set(i, state.book.page(i));
   return state.pages.get(i);
 }
+function panelsFor(i) {
+  if (!state.found.has(i)) state.found.set(i, page(i).then(url => panelsOf(url)).catch(() => []));
+  return state.found.get(i);
+}
 
-async function go(i) {
+// Posiciona a página para mostrar a caixa atual (um quadro) ou a página inteira.
+function layout(animate) {
+  const img = $('page'), s = $('stage');
+  if (state.mode === 'width' || !img.naturalWidth) { img.removeAttribute('style'); return; }
+  const box = state.box || [0, 0, 1, 1], whole = !state.box;
+  const nw = img.naturalWidth, nh = img.naturalHeight, SW = s.clientWidth, SH = s.clientHeight;
+  const room = whole ? 1 : .94;
+  const k = Math.min(SW * room / (box[2] * nw), SH * room / (box[3] * nh));
+  const w = nw * k, h = nh * k;
+  const pct = v => (v * 100).toFixed(3) + '%';
+  img.style.transition = animate ? '' : 'none';
+  Object.assign(img.style, {
+    width: w + 'px', height: h + 'px',
+    left: SW / 2 - (box[0] + box[2] / 2) * w + 'px',
+    top: SH / 2 - (box[1] + box[3] / 2) * h + 'px',
+    clipPath: whole ? 'inset(0 0 0 0)' : `inset(${pct(box[1])} ${pct(1 - box[0] - box[2])} ${pct(1 - box[1] - box[3])} ${pct(box[0])})`,
+  });
+  if (!animate) img.getBoundingClientRect();              // aplica antes de religar a animação
+}
+
+function label() {
+  const b = state.book;
+  if (!b) return;
+  $('count').textContent = `${state.at + 1} / ${b.count}` + (state.panel >= 0 ? ` · quadro ${state.panel + 1}/${state.boxes.length}` : '');
+}
+
+// `at`: 0 = primeiro quadro, 'last' = último quadro (voltando da página seguinte).
+async function go(i, at = 0) {
   const b = state.book;
   if (!b) return;
   i = Math.max(0, Math.min(b.count - 1, i));
   state.at = i;
-  $('count').textContent = `${i + 1} / ${b.count}`;
   $('slider').value = i;
+  Object.assign(state, { boxes: [], panel: -1, box: null });
+  label();
   const slow = setTimeout(() => state.at === i && loading('Carregando página…'), 250);
   let url;
   try { url = await page(i); } catch (e) { clearTimeout(slow); state.pages.delete(i); loading(null); status('Página com erro: ' + e.message, true); return; }
+  if (state.at !== i || state.book !== b) { clearTimeout(slow); return; }
+  const img = $('page');
+  img.src = url;
+  await img.decode().catch(() => {});
   clearTimeout(slow);
   if (state.at !== i || state.book !== b) return;
   loading(null);
-  $('page').src = url;
+  layout(false);
   $('stage').scrollTop = 0;
   store.set('qp:' + state.key, { at: i, count: b.count });
   if (!state.coverSaved && i === 0) saveCover(url);
-  for (const [k, p] of state.pages) if (k < i - 2 || k > i + 3) { state.pages.delete(k); p.then(u => URL.revokeObjectURL(u), () => {}); }
-  page(i + 1 < b.count ? i + 1 : i); if (i + 2 < b.count) page(i + 2);
+  for (const [k, p] of state.pages) if (k < i - 2 || k > i + 3) {
+    state.pages.delete(k); state.found.delete(k);
+    p.then(u => URL.revokeObjectURL(u), () => {});
+  }
+  if (state.mode === 'panel') await enterPanels(i, at);
+  if (i + 1 < b.count) state.mode === 'panel' ? panelsFor(i + 1) : page(i + 1);
+  if (i + 2 < b.count) page(i + 2);
+}
+
+async function enterPanels(i, at) {
+  const boxes = await panelsFor(i);
+  if (state.at !== i || state.mode !== 'panel' || !boxes.length) return;
+  state.boxes = boxes;
+  state.panel = at === 'last' ? boxes.length - 1 : 0;
+  state.box = boxes[state.panel];
+  layout(true);
+  label();
+}
+
+function step(d) {
+  const b = state.book;
+  if (!b) return;
+  const s = $('stage');
+  if (state.mode === 'width') {
+    if (d > 0 && s.scrollTop + s.clientHeight < s.scrollHeight - 4) { s.scrollBy({ top: s.clientHeight * .85, behavior: 'smooth' }); return; }
+    if (d < 0 && s.scrollTop > 4) { s.scrollBy({ top: -s.clientHeight * .85, behavior: 'smooth' }); return; }
+  }
+  if (state.panel >= 0) {
+    const j = state.panel + d;
+    if (j >= 0 && j < state.boxes.length) { state.panel = j; state.box = state.boxes[j]; layout(true); label(); return; }
+  }
+  if (state.at + d < 0 || state.at + d >= b.count) return;
+  go(state.at + d, d < 0 ? 'last' : 0);
+}
+
+function setMode(mode, apply = true) {
+  state.mode = mode;
+  store.set('q:mode', mode);
+  $('stage').classList.toggle('width', mode === 'width');
+  for (const [id, m] of [['modePanel', 'panel'], ['modePage', 'page'], ['modeWidth', 'width']]) $(id).setAttribute('aria-pressed', String(mode === m));
+  if (!apply || !state.book) return;
+  Object.assign(state, { boxes: [], panel: -1, box: null });
+  layout(false);
+  label();
+  if (mode === 'panel') enterPanels(state.at, 0);
 }
 
 function saveCover(url) {
@@ -288,23 +406,25 @@ function closeReader() {
   state.open = false;
   state.book?.close();
   for (const p of state.pages.values()) p.then(u => URL.revokeObjectURL(u), () => {});
-  Object.assign(state, { book: null, pages: new Map() });
+  Object.assign(state, { book: null, pages: new Map(), found: new Map(), boxes: [], panel: -1, box: null });
   $('reader').hidden = true;
   $('page').removeAttribute('src');
+  $('page').removeAttribute('style');
   document.body.style.overflow = '';
   loading(null);
   if (auth?.getActiveAccount() && !$('library').hidden) browse(path);   // atualiza o progresso nos cartões
 }
 
-const step = d => { const s = $('stage'); if ($('stage').classList.contains('width') && d > 0 && s.scrollTop + s.clientHeight < s.scrollHeight - 4) { s.scrollBy({ top: s.clientHeight * .85, behavior: 'smooth' }); return; } go(state.at + d); };
-$('prev').onclick = () => go(state.at - 1);
-$('next').onclick = () => go(state.at + 1);
+$('prev').onclick = () => step(-1);
+$('next').onclick = () => step(1);
 $('close').onclick = closeReader;
 $('slider').oninput = () => go(+$('slider').value);
-$('fit').onclick = () => { const w = $('stage').classList.toggle('width'); $('fit').textContent = w ? 'Inteira' : 'Largura'; };
+$('modePanel').onclick = () => setMode('panel');
+$('modePage').onclick = () => setMode('page');
+$('modeWidth').onclick = () => setMode('width');
 $('stage').onclick = e => {
   const x = e.clientX / innerWidth;
-  if (x < .3) go(state.at - 1);
+  if (x < .3) step(-1);
   else if (x > .7) step(1);
   else $('reader').classList.toggle('calm');
 };
@@ -313,18 +433,23 @@ $('stage').addEventListener('touchstart', e => { touch = e.touches.length === 1 
 $('stage').addEventListener('touchend', e => {
   if (touch === null) return;
   const dx = e.changedTouches[0].clientX - touch;
-  if (Math.abs(dx) > 50) { e.preventDefault(); go(state.at + (dx < 0 ? 1 : -1)); }
+  if (Math.abs(dx) > 50) { e.preventDefault(); step(dx < 0 ? 1 : -1); }
   touch = null;
 });
+addEventListener('resize', () => state.open && layout(false));
 addEventListener('keydown', e => {
   if (!state.open || e.target.matches?.('input[type=text],input[type=search],textarea')) return;
-  const k = e.key;
-  if (k === 'ArrowRight' || k === 'PageDown' || k === ' ') { e.preventDefault(); step(1); }
-  else if (k === 'ArrowLeft' || k === 'PageUp') { e.preventDefault(); go(state.at - 1); }
-  else if (k === 'Home') go(0);
-  else if (k === 'End') go(state.book ? state.book.count - 1 : 0);
-  else if (k === 'Escape') closeReader();
-  else if (k === 'f' || k === 'F') $('fit').click();
+  const k = e.key.toLowerCase();
+  if (k === 'arrowright' || k === ' ') { e.preventDefault(); step(1); }
+  else if (k === 'arrowleft') { e.preventDefault(); step(-1); }
+  else if (k === 'pagedown') { e.preventDefault(); go(state.at + 1); }
+  else if (k === 'pageup') { e.preventDefault(); go(state.at - 1); }
+  else if (k === 'home') go(0);
+  else if (k === 'end') go(state.book ? state.book.count - 1 : 0);
+  else if (k === 'escape') closeReader();
+  else if (k === 'p') setMode('panel');
+  else if (k === 'i') setMode('page');
+  else if (k === 'l' || k === 'f') setMode('width');
 });
 
 start();

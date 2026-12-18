@@ -54,15 +54,19 @@
   .rtop,.rbottom{display:flex;align-items:center;gap:12px;padding:8px 12px;background:rgba(17,17,19,.92);transition:opacity .2s}
   .rtop .title{flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .reader.calm .rtop,.reader.calm .rbottom{opacity:0;pointer-events:none}
-  .stage{flex:1;min-height:0;position:relative;overflow:auto;touch-action:pan-y pinch-zoom;user-select:none}
-  .stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
-  .stage.width img{position:static;display:block;height:auto;max-width:1100px;margin:0 auto}
+  .stage{flex:1;min-height:0;position:relative;overflow:hidden;touch-action:pan-y pinch-zoom;user-select:none}
+  .stage img{position:absolute;left:0;top:0;max-width:none;transition:left .35s ease,top .35s ease,width .35s ease,height .35s ease,clip-path .35s ease}
+  .stage.width{overflow:auto}
+  .stage.width img{position:static;display:block;width:100%;height:auto;max-width:1100px;margin:0 auto;transition:none}
+  .modes{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .modes button{border:0;border-radius:0;padding:6px 12px;font-weight:500;color:var(--muted)}
+  .modes button[aria-pressed=true]{background:var(--accent);color:var(--bg);font-weight:700}
   .rbottom input{flex:1;accent-color:var(--accent)}
   .count{font-variant-numeric:tabular-nums;color:var(--muted);min-width:9ch;text-align:right}
   .loading{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;color:var(--muted)}
   .loading div{background:rgba(17,17,19,.92);padding:16px 24px;border-radius:12px;text-align:center}
   progress{display:block;width:240px;margin-top:8px;accent-color:var(--accent)}
-  @media (max-width:600px){.top{padding:10px 14px;gap:10px}.wrap{padding:16px}.who{display:none}.grid{grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:14px}}
+  @media (max-width:600px){.rtop .title{display:none}.modes button{padding:6px 9px}.top{padding:10px 14px;gap:10px}.wrap{padding:16px}.who{display:none}.grid{grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:14px}}
   @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -91,7 +95,9 @@
   <div class="rtop">
     <button id="close" aria-label="Voltar à estante">← Estante</button>
     <span id="rtitle" class="title"></span>
-    <button id="fit" title="Tecla F">Largura</button>
+    <div class="modes" role="group" aria-label="Modo de leitura">
+      <button id="modePanel" title="Quadro a quadro (P)">Painel</button><button id="modePage" title="Página inteira (I)">Página</button><button id="modeWidth" title="Ajustar à largura (L)">Largura</button>
+    </div>
   </div>
   <div id="stage" class="stage"><img id="page" alt=""></div>
   <div id="loading" class="loading" hidden><div><span id="loadtext">Carregando…</span><progress id="loadbar" max="1" hidden></progress></div></div>
