@@ -1,5 +1,11 @@
 // Edge voting for full-bleed pages. Coordinates use the long axis of each candidate rule.
 export function ruled(gray,W,H,rtl=false){
+ let detail=0;
+ for(let y=0;y<H;y++)for(let x=1;x<W;x++){
+  const i=y*W+x;
+  if(Math.abs(gray[i]-gray[i-1])>32)detail++;
+ }
+ if(detail<.008*(W-1)*H)return [];
  const lines=[];
  for(const axis of [1,0]){
   const h=axis?H:W,w=axis?W:H;

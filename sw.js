@@ -1,4 +1,4 @@
-const cacheName='quadrora-direct-2'
+const cacheName='quadrora-direct-3'
 const files=["./rules.js","./", "./index.html", "./app.js", "./cloud.js", "./panels.js", "./pdfscan.js", "./app.webmanifest", "./apple-touch-icon.png", "./quadrora.svg", "./vendor/libarchive/libarchive.js", "./vendor/libarchive/libarchive.wasm", "./vendor/libarchive/worker-bundle.js", "./vendor/msal/msal-browser.min.js", "./vendor/pdfjs/pdf.min.mjs", "./vendor/pdfjs/pdf.worker.min.mjs"]
 const local=new Set(files.map(path=>new URL(path,self.registration.scope).pathname))
 self.addEventListener('install',e=>e.waitUntil((async()=>{
