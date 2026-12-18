@@ -291,6 +291,25 @@ function panelsFor(i) {
 }
 
 // Posiciona a página para mostrar a caixa atual (um quadro) ou a página inteira.
+// Recorte do quadro: sempre um polígono de 8 pontos, para o navegador animar de um quadro
+// para o outro, seja retângulo ou quadro inclinado.
+function clip(box) {
+  const [x, y, w, h] = box || [0, 0, 1, 1];
+  let pts = box?.poly || [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+  // Começa no vértice mais perto do canto superior esquerdo, sentido horário na tela.
+  const area = pts.reduce((s, p, i) => { const q = pts[(i + 1) % pts.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0);
+  if (area < 0) pts = pts.slice().reverse();
+  const k = pts.reduce((b, p, i) => p[0] + p[1] < pts[b][0] + pts[b][1] ? i : b, 0);
+  pts = pts.slice(k).concat(pts.slice(0, k));
+  while (pts.length < 8) {                                 // divide a aresta mais longa
+    let j = 0, best = -1;
+    pts.forEach((p, i) => { const q = pts[(i + 1) % pts.length], d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d > best) { best = d; j = i; } });
+    const p = pts[j], q = pts[(j + 1) % pts.length];
+    pts.splice(j + 1, 0, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]);
+  }
+  return `polygon(${pts.map(([a, b]) => `${(a * 100).toFixed(3)}% ${(b * 100).toFixed(3)}%`).join(', ')})`;
+}
+
 function layout(animate) {
   const img = $('page'), s = $('stage');
   if (state.mode === 'width' || !img.naturalWidth) { img.removeAttribute('style'); return; }
@@ -299,13 +318,12 @@ function layout(animate) {
   const room = whole ? 1 : .94;
   const k = Math.min(SW * room / (box[2] * nw), SH * room / (box[3] * nh));
   const w = nw * k, h = nh * k;
-  const pct = v => (v * 100).toFixed(3) + '%';
   img.style.transition = animate ? '' : 'none';
   Object.assign(img.style, {
     width: w + 'px', height: h + 'px',
     left: SW / 2 - (box[0] + box[2] / 2) * w + 'px',
     top: SH / 2 - (box[1] + box[3] / 2) * h + 'px',
-    clipPath: whole ? 'inset(0 0 0 0)' : `inset(${pct(box[1])} ${pct(1 - box[0] - box[2])} ${pct(1 - box[1] - box[3])} ${pct(box[0])})`,
+    clipPath: clip(whole ? null : box),
   });
   if (!animate) img.getBoundingClientRect();              // aplica antes de religar a animação
 }
